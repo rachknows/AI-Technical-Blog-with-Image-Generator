@@ -3,6 +3,9 @@
 An autonomous technical content engine that coordinates specialized AI agents to plan, research, write, and illustrate high-quality technical articles. This system leverages **LangGraph** for stateful multi-agent orchestration, ensuring evidence-based generation and scalable parallel execution.
 ## **🚀 Strategic Overview**
 This project demonstrates advanced **LLM Engineering** patterns by moving beyond simple prompting into a sophisticated agentic workflow. It addresses the core challenges of long-form content generation: **hallucination prevention, structural coherence, and multimodal integration.**
+## Demo
+### Application Interface
+![UI](UI.png)
 ### **Key Engineering Highlights:**
 - **Stateful Orchestration:** Uses LangGraph to manage complex cycles and shared state between 6+ specialized agents.
 - **Evidence Grounding:** Implements a "Research-First" architecture using the Tavily API to ensure all claims are backed by real-world data.
@@ -106,4 +109,5 @@ Distributed under the MIT License. See LICENSE for more information.
 AI Engineering | LLM Systems | Machine Learning
 
 - **LinkedIn:** [linkedin.com/in/rachit-singh-986831202/](https://www.linkedin.com/in/rachit-singh-986831202/)
+
 
