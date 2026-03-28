@@ -15,6 +15,8 @@ from langchain_openai import ChatOpenAI
 from langchain_huggingface import ChatHuggingFace, HuggingFaceEndpoint
 from langchain_core.messages import SystemMessage, HumanMessage
 from dotenv import load_dotenv
+from langgraph.types import interrupt
+from langgraph.checkpoint.memory import MemorySaver
 
 load_dotenv()
 
@@ -85,8 +87,66 @@ class GlobalImagePlan(BaseModel):
     md_with_placeholders: str
     images: List[ImageSpec] = Field(default_factory=list)
 
+# -------------------------------------------------------
+# Platform publishing targets with word-limit constraints
+# -------------------------------------------------------
+PLATFORM_CONFIG: dict = {
+    "LinkedIn": {
+        "max_words": 1300,
+        "optimal_range": "700–1300",
+        "char_limit": 3000,
+        "description": "Professional network post (3 000 char limit).",
+        "tone_hint": "professional, insightful, first-person storytelling",
+    },
+    "Twitter / X (Thread)": {
+        "max_words": 500,
+        "optimal_range": "300–500",
+        "char_limit": None,
+        "description": "Tweet thread — punchy, scannable.",
+        "tone_hint": "concise, punchy, numbered-thread style",
+    },
+    "Medium": {
+        "max_words": 2500,
+        "optimal_range": "1500–2500",
+        "char_limit": None,
+        "description": "Long-form blogging platform.",
+        "tone_hint": "narrative, deep-dive, storytelling",
+    },
+    "Dev.to": {
+        "max_words": 2000,
+        "optimal_range": "1000–2000",
+        "char_limit": None,
+        "description": "Developer-focused community blog.",
+        "tone_hint": "technical, practical, code-heavy",
+    },
+    "Substack": {
+        "max_words": 3000,
+        "optimal_range": "1500–3000",
+        "char_limit": None,
+        "description": "Newsletter / long-form subscriber post.",
+        "tone_hint": "editorial, opinionated, subscriber-focused",
+    },
+    "Personal Blog": {
+        "max_words": 3000,
+        "optimal_range": "1000–3000",
+        "char_limit": None,
+        "description": "No platform constraints — go as long as needed.",
+        "tone_hint": "flexible",
+    },
+}
+
+DEFAULT_PLATFORM = "Personal Blog"
+
+
 class State(TypedDict):
     topic: str
+
+    # platform target
+    platform: str  # key into PLATFORM_CONFIG
+
+    # audience & source docs
+    target_audience: str   # e.g. "senior engineers", "beginners", "product managers"
+    pdf_context: str       # concatenated extracted text from uploaded PDFs (empty = no docs)
 
     # routing / research
     mode: str
@@ -109,14 +169,19 @@ class State(TypedDict):
 
     final: str
 
+    # HITL
+    hitl_checkpoints: List[str]       # e.g. ["router", "plan", "sections"]
+    reviewed_sections: List           # set by sections_review when user edits sections
+    rethink_node: str                 # node to loop back to ("" = no rethink)
+    rethink_feedback: str             # user's rethink instructions
+
 
 # -----------------------------
 # 2) LLM
 # -----------------------------
 llm = ChatOpenAI(
-    model='gpt-4.1',
-    temperature=0.2,
-    max_tokens=512
+    model='gpt-4o-mini',
+    temperature=0.2
 )
 
 
@@ -126,6 +191,8 @@ llm = ChatOpenAI(
 ROUTER_SYSTEM = """You are a routing module for a technical blog planner.
 
 Decide whether web research is needed BEFORE planning.
+
+Note: If PDF source documents are provided, prefer closed_book or hybrid mode unless the topic also needs very current data not in the documents.
 
 Modes:
 - closed_book (needs_research=false): evergreen concepts.
@@ -139,10 +206,19 @@ If needs_research=true:
 
 def router_node(state: State) -> dict:
     decider = llm.with_structured_output(RouterDecision)
+    rethink_hint = state.get("rethink_feedback") or ""
+    hint_block = f"\n\nUser rethink feedback: {rethink_hint}" if rethink_hint else ""
     decision = decider.invoke(
         [
             SystemMessage(content=ROUTER_SYSTEM),
-            HumanMessage(content=f"Topic: {state['topic']}\nAs-of date: {state['as_of']}"),
+            HumanMessage(content=(
+                f"Topic: {state['topic']}\n"
+                f"As-of date: {state['as_of']}\n"
+                f"Target audience: {state.get('target_audience') or 'general'}\n"
+                + (f"PDF source docs provided: YES ({len((state.get('pdf_context') or '').split())} words extracted)\n"
+                   if state.get('pdf_context') else "PDF source docs: none\n")
+                + hint_block
+            )),
         ]
     )
 
@@ -158,6 +234,8 @@ def router_node(state: State) -> dict:
         "mode": decision.mode,
         "queries": decision.queries,
         "recency_days": recency_days,
+        "rethink_node": "",
+        "rethink_feedback": "",
     }
 
 def route_next(state: State) -> str:
@@ -168,7 +246,7 @@ def route_next(state: State) -> str:
 # -----------------------------
 def _tavily_search(query: str, max_results: int = 5) -> List[dict]:
     if not os.getenv("TAVILY_API_KEY"):
-        return []
+        return "Tavily API Key Error"
     try:
         from langchain_community.tools.tavily_search import TavilySearchResults  # type: ignore
         tool = TavilySearchResults(max_results=max_results)
@@ -186,7 +264,7 @@ def _tavily_search(query: str, max_results: int = 5) -> List[dict]:
             )
         return out
     except Exception:
-        return []
+        return "Tavily Error"
 
 def _iso_to_date(s: Optional[str]) -> Optional[date]:
     if not s:
@@ -251,8 +329,15 @@ ORCH_SYSTEM = """You are a senior technical writer and developer advocate.
 Produce a highly actionable outline for a technical blog post.
 
 Requirements:
-- 5–9 tasks, each with goal + 3–6 bullets + target_words.
+- Set audience in the Plan to exactly match the provided target_audience (do not generalise it).
+- If PDF source documents are provided, treat them as the PRIMARY source — base the blog on their content, structure, and key insights rather than general knowledge.
+- Tailor vocabulary, depth, and examples to the target_audience.
+
+More requirements:
+- 5-9 tasks, each with goal + 3-6 bullets + target_words.
 - Tags are flexible; do not force a fixed taxonomy.
+- CRITICAL: The SUM of all task target_words MUST NOT exceed the platform_max_words provided.
+  Distribute the word budget proportionally. For tight budgets (<= 500 words total), use only 3-4 tasks.
 
 Grounding:
 - closed_book: evergreen, no evidence dependence.
@@ -260,7 +345,7 @@ Grounding:
 - open_book: weekly/news roundup:
   - Set blog_kind="news_roundup"
   - No tutorial content unless requested
-  - If evidence is weak, plan should explicitly reflect that (don’t invent events).
+  - If evidence is weak, plan should explicitly reflect that (don't invent events).
 
 Output must match Plan schema.
 """
@@ -269,19 +354,32 @@ def orchestrator_node(state: State) -> dict:
     planner = llm.with_structured_output(Plan)
     mode = state.get("mode", "closed_book")
     evidence = state.get("evidence", [])
+    platform = state.get("platform") or DEFAULT_PLATFORM
+    pcfg = PLATFORM_CONFIG.get(platform, PLATFORM_CONFIG[DEFAULT_PLATFORM])
 
     forced_kind = "news_roundup" if mode == "open_book" else None
 
+    rethink_hint = state.get("rethink_feedback") or ""
+    hint_block = f"\nUser rethink feedback (incorporate this): {rethink_hint}" if rethink_hint else ""
     plan = planner.invoke(
         [
             SystemMessage(content=ORCH_SYSTEM),
             HumanMessage(
                 content=(
                     f"Topic: {state['topic']}\n"
+                    f"Target audience: {state.get('target_audience') or 'general readers'}\n"
                     f"Mode: {mode}\n"
+                    f"Platform: {platform}\n"
+                    f"Platform description: {pcfg['description']}\n"
+                    f"Platform tone hint: {pcfg['tone_hint']}\n"
+                    f"platform_max_words: {pcfg['max_words']} "
+                    f"(optimal range: {pcfg['optimal_range']})\n"
                     f"As-of: {state['as_of']} (recency_days={state['recency_days']})\n"
-                    f"{'Force blog_kind=news_roundup' if forced_kind else ''}\n\n"
-                    f"Evidence:\n{[e.model_dump() for e in evidence][:16]}"
+                    f"{'Force blog_kind=news_roundup' if forced_kind else ''}\n"
+                    f"{hint_block}\n"
+                    + (f"PDF SOURCE DOCUMENTS (use as primary material):\n{(state.get('pdf_context') or '')[:6000]}\n\n"
+                       if state.get('pdf_context') else "")
+                    + f"Web Evidence:\n{[e.model_dump() for e in evidence][:16]}"
                 )
             ),
         ]
@@ -289,7 +387,15 @@ def orchestrator_node(state: State) -> dict:
     if forced_kind:
         plan.blog_kind = "news_roundup"
 
-    return {"plan": plan}
+    # Hard-clamp: ensure tasks never bust the platform word budget
+    max_words = pcfg["max_words"]
+    total = sum(t.target_words for t in plan.tasks)
+    if total > max_words:
+        scale = max_words / total
+        for t in plan.tasks:
+            t.target_words = max(60, int(t.target_words * scale))
+
+    return {"plan": plan, "rethink_node": "", "rethink_feedback": ""}
 
 
 # -----------------------------
@@ -308,6 +414,10 @@ def fanout(state: State):
                 "recency_days": state["recency_days"],
                 "plan": state["plan"].model_dump(),
                 "evidence": [e.model_dump() for e in state.get("evidence", [])],
+                "platform": state.get("platform") or DEFAULT_PLATFORM,
+                "rethink_feedback": state.get("rethink_feedback") or "",
+                "target_audience": state.get("target_audience") or "general readers",
+                "pdf_context": state.get("pdf_context") or "",
             },
         )
         for task in state["plan"].tasks
@@ -321,8 +431,28 @@ Write ONE section of a technical blog post in Markdown.
 
 Constraints:
 - Cover ALL bullets in order.
-- Target words ±15%.
+- Target words ±15% of the given target_words.
+- STRICT WORD LIMIT: Never exceed target_words by more than 15%. The section must fit the platform budget.
 - Output only section markdown starting with "## <Section Title>".
+
+Audience awareness:
+- Calibrate vocabulary, depth, and examples precisely to the target_audience provided.
+- Beginners: define every term, use analogies, avoid jargon.
+- Developers/Engineers: prefer precise technical language and code.
+- Executives/PMs: lead with business impact, keep technical depth light.
+- Students: use examples and step-by-step reasoning.
+
+PDF source documents:
+- If PDF_CONTEXT is provided, it is the PRIMARY source. Ground facts, examples, and claims in it.
+- Quote or paraphrase the document where relevant; cite it as "(from source doc)".
+- Do NOT invent facts not present in the PDF or in the Evidence URLs.
+
+Platform awareness:
+- Adapt style/tone to match the target platform provided.
+- For Twitter/X threads: use very short paragraphs, numbered points, no code blocks.
+- For LinkedIn: professional tone, first-person hook, end with a takeaway.
+- For Medium/Substack: narrative flow, subheadings are fine, storytelling encouraged.
+- For Dev.to: technical depth, code snippets welcome.
 
 Scope guard:
 - If blog_kind=="news_roundup", do NOT drift into tutorials (scraping/RSS/how to fetch).
@@ -356,13 +486,18 @@ def worker_node(payload: dict) -> dict:
                 content=(
                     f"Blog title: {plan.blog_title}\n"
                     f"Audience: {plan.audience}\n"
+                    f"Target audience (calibrate depth & tone to this): {payload.get('target_audience', 'general readers')}\n"
                     f"Tone: {plan.tone}\n"
                     f"Blog kind: {plan.blog_kind}\n"
                     f"Constraints: {plan.constraints}\n"
                     f"Topic: {payload['topic']}\n"
+                    f"Platform: {payload.get('platform', DEFAULT_PLATFORM)}\n"
                     f"Mode: {payload.get('mode')}\n"
-                    f"As-of: {payload.get('as_of')} (recency_days={payload.get('recency_days')})\n\n"
-                    f"Section title: {task.title}\n"
+                    f"As-of: {payload.get('as_of')} (recency_days={payload.get('recency_days')})\n"
+                    f"{('User rethink feedback (rewrite with this in mind): ' + payload['rethink_feedback']) if payload.get('rethink_feedback') else ''}\n"
+                    + (f"PDF_CONTEXT (primary source — ground your writing in this):\n{payload.get('pdf_context', '')[:3000]}\n\n"
+                       if payload.get('pdf_context') else "\n")
+                    + f"Section title: {task.title}\n"
                     f"Goal: {task.goal}\n"
                     f"Target words: {task.target_words}\n"
                     f"Tags: {task.tags}\n"
@@ -386,7 +521,13 @@ def merge_content(state: State) -> dict:
     plan = state["plan"]
     if plan is None:
         raise ValueError("merge_content called without plan.")
-    ordered_sections = [md for _, md in sorted(state["sections"], key=lambda x: x[0])]
+    # Prefer reviewed_sections (set by HITL edit), else raw accumulated sections
+    raw = state.get("reviewed_sections") or state["sections"]
+    # Deduplicate by task_id, keeping the LAST (freshest) version — handles rethink re-runs
+    seen: dict = {}
+    for task_id, md in raw:
+        seen[task_id] = md
+    ordered_sections = [seen[k] for k in sorted(seen.keys())]
     body = "\n\n".join(ordered_sections).strip()
     merged_md = f"# {plan.blog_title}\n\n{body}\n"
     return {"merged_md": merged_md}
@@ -523,6 +664,123 @@ def generate_and_place_images(state: State) -> dict:
     Path(filename).write_text(md, encoding="utf-8")
     return {"final": md}
 
+# ============================================================
+# HITL review nodes  (no-op when checkpoint not selected)
+# ============================================================
+
+def router_review_node(state: State) -> dict:
+    """Pause after routing so the user can edit mode/queries before research."""
+    if "router" not in (state.get("hitl_checkpoints") or []):
+        return {"rethink_node": ""}
+
+    feedback = interrupt({
+        "checkpoint": "router",
+        "mode": state.get("mode", ""),
+        "needs_research": state.get("needs_research", False),
+        "queries": list(state.get("queries") or []),
+        "recency_days": state.get("recency_days", 7),
+    })
+
+    # ── Rethink path ──────────────────────────────────────────────────────
+    if feedback.get("rethink"):
+        return {
+            "rethink_node": "router",
+            "rethink_feedback": feedback.get("feedback", ""),
+        }
+
+    # ── Approve path ─────────────────────────────────────────────────────
+    updates: dict = {"rethink_node": "", "rethink_feedback": ""}
+    if feedback.get("mode") is not None:
+        updates["mode"] = feedback["mode"]
+        updates["needs_research"] = feedback["mode"] != "closed_book"
+    if feedback.get("queries") is not None:
+        updates["queries"] = [q.strip() for q in feedback["queries"] if q.strip()]
+    return updates
+
+
+def route_after_router_review(state: State) -> str:
+    """Loop back to router on rethink; otherwise proceed normally."""
+    if state.get("rethink_node") == "router":
+        return "router"
+    return route_next(state)
+
+
+def plan_review_node(state: State) -> dict:
+    """Pause after orchestrator so the user can approve/edit the plan."""
+    if "plan" not in (state.get("hitl_checkpoints") or []):
+        return {"rethink_node": ""}
+
+    plan = state["plan"]
+    plan_dict = plan.model_dump() if hasattr(plan, "model_dump") else plan
+
+    feedback = interrupt({
+        "checkpoint": "plan",
+        "plan": plan_dict,
+    })
+
+    # ── Rethink path ──────────────────────────────────────────────────────
+    if feedback and feedback.get("rethink"):
+        return {
+            "rethink_node": "orchestrator",
+            "rethink_feedback": feedback.get("feedback", ""),
+        }
+
+    # ── Approve path ─────────────────────────────────────────────────────
+    updates: dict = {"rethink_node": "", "rethink_feedback": ""}
+    if feedback and feedback.get("plan"):
+        try:
+            updates["plan"] = Plan(**feedback["plan"])
+        except Exception:
+            pass
+    return updates
+
+
+def route_after_plan_review(state: State):
+    """Loop back to orchestrator on rethink; else fanout workers."""
+    if state.get("rethink_node") == "orchestrator":
+        return "orchestrator"
+    return fanout(state)
+
+
+def sections_review_node(state: State) -> dict:
+    """Pause after all workers so the user can review/edit sections before images."""
+    if "sections" not in (state.get("hitl_checkpoints") or []):
+        return {"rethink_node": ""}
+
+    # Always surface the freshest version (deduplicated by task_id)
+    raw = list(state.get("sections") or [])
+    seen: dict = {}
+    for tid, md in raw:
+        seen[tid] = md
+    sections = sorted(seen.items())
+
+    feedback = interrupt({
+        "checkpoint": "sections",
+        "sections": sections,
+    })
+
+    # ── Rethink path ──────────────────────────────────────────────────────
+    if feedback and feedback.get("rethink"):
+        return {
+            "rethink_node": "sections",
+            "rethink_feedback": feedback.get("feedback", ""),
+            "reviewed_sections": [],
+        }
+
+    # ── Approve path ─────────────────────────────────────────────────────
+    updates: dict = {"rethink_node": "", "rethink_feedback": ""}
+    if feedback and feedback.get("sections") is not None:
+        updates["reviewed_sections"] = feedback["sections"]
+    return updates
+
+
+def route_after_sections_review(state: State):
+    """Loop back through workers on rethink; else go to reducer."""
+    if state.get("rethink_node") == "sections":
+        return fanout(state)
+    return "reducer"
+
+
 # build reducer subgraph
 reducer_graph = StateGraph(State)
 reducer_graph.add_node("merge_content", merge_content)
@@ -539,18 +797,27 @@ reducer_subgraph = reducer_graph.compile()
 # -----------------------------
 g = StateGraph(State)
 g.add_node("router", router_node)
+g.add_node("router_review", router_review_node)
 g.add_node("research", research_node)
 g.add_node("orchestrator", orchestrator_node)
+g.add_node("plan_review", plan_review_node)
 g.add_node("worker", worker_node)
+g.add_node("sections_review", sections_review_node)
 g.add_node("reducer", reducer_subgraph)
 
 g.add_edge(START, "router")
-g.add_conditional_edges("router", route_next, {"research": "research", "orchestrator": "orchestrator"})
+g.add_edge("router", "router_review")
+g.add_conditional_edges(
+    "router_review", route_after_router_review,
+    {"router": "router", "research": "research", "orchestrator": "orchestrator"},
+)
 g.add_edge("research", "orchestrator")
-
-g.add_conditional_edges("orchestrator", fanout, ["worker"])
-g.add_edge("worker", "reducer")
+g.add_edge("orchestrator", "plan_review")
+g.add_conditional_edges("plan_review", route_after_plan_review, ["worker", "orchestrator"])
+g.add_edge("worker", "sections_review")
+g.add_conditional_edges("sections_review", route_after_sections_review, ["worker", "reducer"])
 g.add_edge("reducer", END)
 
-app = g.compile()
+memory = MemorySaver()
+app = g.compile(checkpointer=memory)
 app
