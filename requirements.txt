@@ -1,0 +1,12 @@
+streamlit
+langgraph
+langchain-core
+langchain-openai
+langchain-community
+langchain-huggingface
+openai
+pydantic
+python-dotenv
+pypdf
+pandas
+huggingface_hub
