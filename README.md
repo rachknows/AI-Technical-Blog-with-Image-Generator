@@ -1,18 +1,27 @@
-# **🧠 Multi-Agent Blog Generation System**
-### **Production-Grade LLM Orchestration with LangGraph**
+# 🧠 Multi-Agent Blog Generation System
+
+### Production-Grade LLM Orchestration with LangGraph
+
 An autonomous technical content engine that coordinates specialized AI agents to plan, research, write, and illustrate high-quality technical articles. This system leverages **LangGraph** for stateful multi-agent orchestration, ensuring evidence-based generation and scalable parallel execution.
-## **🚀 Strategic Overview**
+
+## 🚀 Strategic Overview
+
 This project demonstrates advanced **LLM Engineering** patterns by moving beyond simple prompting into a sophisticated agentic workflow. It addresses the core challenges of long-form content generation: **hallucination prevention, structural coherence, and multimodal integration.**
+
 ## Demo
+
 ### Application Interface
 ![UI](UI.png)
-### **Key Engineering Highlights:**
+### Key Engineering Highlights
+
 - **Stateful Orchestration:** Uses LangGraph to manage complex cycles and shared state between 6+ specialized agents.
 - **Evidence Grounding:** Implements a "Research-First" architecture using the Tavily API to ensure all claims are backed by real-world data.
 - **Parallel Execution:** Orchestrates multiple "Worker Agents" simultaneously to generate blog sections, significantly reducing total latency.
 - **Structured Output:** Enforces strict data schemas using **Pydantic** for planning and routing, ensuring system reliability.
 - **Multimodal Synthesis:** Integrates diffusion models (FLUX) to automatically generate and inject technical diagrams into the final Markdown output.
-## **🏗 System Architecture**
+
+## 🏗 System Architecture
+
 The pipeline is designed as a directed acyclic graph (DAG) with conditional routing logic.
 
 User Topic Input\
@@ -50,7 +59,8 @@ User Topic Input\
 `       `│\
 `       `▼\
 `   `Final Blog Bundle (.md + Assets)
-## **🤖 Agent Roles & Responsibilities**
+
+## 🤖 Agent Roles & Responsibilities
 
 |**Agent**|**Responsibility**|**Technology**|
 | :- | :- | :- |
@@ -60,7 +70,8 @@ User Topic Input\
 |**Worker**|Writes specific sections using provided research and section constraints.|GPT-4o|
 |**Image Planner**|Identifies optimal locations for visual aids and generates prompts.|GPT-4o|
 |**Image Gen**|Synthesizes high-fidelity technical diagrams and illustrations.|FLUX / HF API|
-## **🛠 Tech Stack**
+
+## 🛠 Tech Stack
 - **Orchestration:** LangGraph (Stateful Graphs), LangChain
 - **LLMs:** OpenAI GPT-4o / GPT-4.5
 - **Search Engine:** Tavily AI (Optimized for LLM retrieval)
@@ -68,42 +79,71 @@ User Topic Input\
 - **UI/UX:** Streamlit (Real-time pipeline monitoring)
 - **Data Validation:** Pydantic
 - **Environment:** Python 3.10+
-## **📂 Project Structure**
-.\
-├── backend.py          # Core LangGraph workflow and agent definitions\
-├── frontend.py         # Streamlit interactive dashboard\
-├── utils/              # Helper functions for markdown and image processing\
-├── images/             # Local storage for generated multimodal assets\
-├── output/             # Generated blog archives (.zip / .md)\
-└── requirements.txt    # Production dependencies
-## **⚙️ Installation & Setup**
-1. **Clone the Repository**\
-   git clone [https://github.com/yourusername/multi-agent-blog-writer.git](https://github.com/yourusername/multi-agent-blog-writer.git)\
+
+## 📂 Project Structure
+
+```
+.
+├── [backend.py](./backend.py)          # Core LangGraph workflow and agent definitions
+├── [frontend.py](./frontend.py)         # Streamlit interactive dashboard
+├── utils/              # Helper functions for markdown and image processing
+├── images/             # Local storage for generated multimodal assets
+├── output/             # Generated blog archives (.zip / .md)
+└── [requirements.txt](./requirements.txt)    # Production dependencies
+```
+
+## ⚙️ Installation & Setup
+
+1. **Clone the Repository**
+
+   ```bash
+   git clone https://github.com/yourusername/multi-agent-blog-writer.git
    cd multi-agent-blog-writer
-1. **Install Dependencies**\
+   ```
+
+2. **Install Dependencies**
+
+   ```bash
    pip install -r requirements.txt
-1. **Configure Environment Variables**\
-   Create a .env file in the root directory:\
-   OPENAI\_API\_KEY=your\_openai\_key\
-   TAVILY\_API\_KEY=your\_tavily\_key\
-   HF\_TOKEN=your\_huggingface\_token
-1. **Launch the System**\
+   ```
+
+3. **Configure Environment Variables**
+
+   Create a `.env` file in the root directory:
+
+   ```
+   OPENAI_API_KEY=your_openai_key
+   TAVILY_API_KEY=your_tavily_key
+   HF_TOKEN=your_huggingface_token
+   ```
+
+4. **Launch the System**
+
+   ```bash
    streamlit run frontend.py
-## **📊 Example Workflow: "The Rise of Agentic RAG"**
+   ```
+
+## 📊 Example Workflow: "The Rise of Agentic RAG"
+
 1. **Routing:** Router identifies this as a "Hybrid" topic requiring recent benchmarks.
-1. **Research:** Agent finds 2024 papers on "Corrective RAG" and "Self-RAG."
-1. **Planning:** Planner creates a 5-section outline including an Architecture overview.
-1. **Writing:** Workers generate sections in parallel, citing the discovered papers.
-1. **Imaging:** Image Planner requests a "sequence diagram of the RAG feedback loop."
-1. **Output:** A complete .md file is generated with embedded diagrams.
-## **🔮 Future Roadmap**
+2. **Research:** Agent finds 2024 papers on "Corrective RAG" and "Self-RAG."
+3. **Planning:** Planner creates a 5-section outline including an Architecture overview.
+4. **Writing:** Workers generate sections in parallel, citing the discovered papers.
+5. **Imaging:** Image Planner requests a "sequence diagram of the RAG feedback loop."
+6. **Output:** A complete .md file is generated with embedded diagrams.
+
+## 🔮 Future Roadmap
+
 - **Human-in-the-Loop (HITL):** Allow users to approve/edit the blog plan before writing begins.
 - **SEO Optimization Agent:** A post-processing agent to optimize meta-tags and keyword density.
 - **RAG Integration:** Allow users to upload their own PDFs/Docs as primary evidence sources.
 - **Multi-Platform Export:** One-click publishing to Medium, Dev.to, and Ghost via APIs.
-## **📜 License**
-Distributed under the MIT License. See LICENSE for more information.
-## **👨‍💻 Author**
+
+## 📜 License
+
+Distributed under the MIT License. See [LICENSE](./LICENSE) for more information.
+
+## 👨‍💻 Author
 **Rachit Singh**
 
 AI Engineering | LLM Systems | Machine Learning
